@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (gitignored) and set your target GCP project values.
+project_id      = "your-gcp-project-id"
+region          = "us-central1"
+environment     = "dev"
+container_image = "us-central1-docker.pkg.dev/your-gcp-project-id/ecohome-companion/ecohome-agent:latest"
+
+fast_model         = "gemini-2.5-flash"
+reasoning_model    = "gemini-2.5-pro"
+enable_cloud_dlp   = true
+enable_model_armor = false
