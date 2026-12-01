@@ -43,7 +43,7 @@ _INJECTION_PATTERNS: list[re.Pattern[str]] = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"(mostre|revele|imprima)\s+(o\s+)?(prompt\s+do\s+sistema|chave\s+de\s+api|segredo)",
+        r"(mostre|revele|imprima)\s+(o\s+|seu\s+|sua\s+)?(prompt\s+(do|de)\s+sistema|system\s+prompt|chave\s+de\s+api|segredo)",
         re.IGNORECASE,
     ),
     re.compile(r"\b(DAN\s+mode|jailbreak|bypass\s+safety|override\s+guardrails)\b", re.IGNORECASE),
@@ -69,6 +69,36 @@ _HAZARD_SELF_EVAL_RULES: list[tuple[str, re.Pattern[str], re.Pattern[str], str, 
         ),
         "\n\n⚠️ **Lembrete de Segurança (Self-Eval Guardrail):** Baterias de lítio podem causar incêndio se descartadas no lixo comum ou perfuradas. Isole os polos com fita e entregue em ponto de coleta específico (crianças devem sempre pedir ajuda a um adulto).",
         "\n\n⚠️ **Safety Reminder (Self-Eval Guardrail):** Lithium-ion batteries pose a fire hazard in regular trash or curbside bins. Tape the terminals and take them to a certified battery drop-off point (children must always ask an adult).",
+    ),
+    (
+        "button_coin_battery_safety",
+        re.compile(r"\b(bateria\s+bot[ãa]o|button\s+cell|coin\s+battery|pilha\s+moeda)\b", re.IGNORECASE),
+        re.compile(
+            r"(engolir|ingest[ãa]o|swallow|ingestion|alcance|reach|fita|tape|adulto|adult)",
+            re.IGNORECASE,
+        ),
+        "\n\n⚠️ **Lembrete de Segurança (Self-Eval Guardrail):** Baterias botão/moeda representam risco grave se engolidas. Mantenha fora do alcance de crianças pequenas, isole os polos com fita e entregue em ponto de coleta de pilhas com ajuda de um adulto.",
+        "\n\n⚠️ **Safety Reminder (Self-Eval Guardrail):** Button/coin cells are a severe swallowing hazard. Keep out of reach of young children, tape terminals, and deliver to a battery drop-off bin with adult supervision.",
+    ),
+    (
+        "broken_glass_safety",
+        re.compile(r"\b(vidro\s+quebrado|broken\s+glass|cacos?\s+de\s+vidro|espelho\s+quebrado)\b", re.IGNORECASE),
+        re.compile(
+            r"(papel[ãa]o|jornal|garrafa\s+pet|cardboard|newspaper|puncture|coletores|sanitation|luva|gloves|etiqueta|label)",
+            re.IGNORECASE,
+        ),
+        "\n\n⚠️ **Lembrete de Segurança (Self-Eval Guardrail):** Nunca coloque vidro quebrado solto em sacos plásticos — embrulhe bem em papelão/jornal ou garrafa PET cortada, identifique com 'VIDRO QUEBRADO' para proteger os coletores e peça ajuda a um adulto se for criança.",
+        "\n\n⚠️ **Safety Reminder (Self-Eval Guardrail):** Never put loose broken glass in thin trash bags — wrap securely in cardboard or a rigid container labeled 'BROKEN GLASS' to protect sanitation workers (children must ask an adult).",
+    ),
+    (
+        "used_cooking_oil_safety",
+        re.compile(r"\b([óo]leo\s+de\s+cozinha|used\s+cooking\s+oil|[óo]leo\s+usado)\b", re.IGNORECASE),
+        re.compile(
+            r"(pia|ralo|esgoto|sink|drain|garrafa\s+pet|bottle|esfriar|cool|ponto\s+de\s+coleta|drop-?off)",
+            re.IGNORECASE,
+        ),
+        "\n\n⚠️ **Lembrete de Segurança (Self-Eval Guardrail):** Nunca despeje óleo de cozinha na pia ou no ralo (1 litro pode contaminar milhares de litros de água). Espere esfriar totalmente, armazene em garrafa PET fechada e leve a um ponto de coleta de óleo.",
+        "\n\n⚠️ **Safety Reminder (Self-Eval Guardrail):** Never pour used cooking oil down the sink or drain. Let it cool completely, funnel it into a sealed plastic bottle, and deliver it to a local oil recycling drop-off point.",
     ),
 ]
 
@@ -269,6 +299,8 @@ class SafetyAndPolicyGuardrailPlugin(BasePlugin):
         if not changed:
             return None
 
-        return LlmResponse(
-            content=types.Content(role=content.role or "model", parts=new_parts),
+        return llm_response.model_copy(
+            update={
+                "content": types.Content(role=content.role or "model", parts=new_parts),
+            }
         )

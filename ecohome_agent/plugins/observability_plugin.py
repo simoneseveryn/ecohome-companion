@@ -10,6 +10,7 @@ Intercepts every agent turn and tool invocation globally across the runner to:
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import Any
 
@@ -19,6 +20,8 @@ from google.adk.plugins.base_plugin import BasePlugin
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types
+from opentelemetry import context as otel_context
+from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
 from ecohome_agent.observability.logging import get_logger
@@ -29,12 +32,20 @@ tracer = get_tracer("ecohome.observability_plugin")
 
 
 class ObservabilityPlugin(BasePlugin):
-    """Global ADK plugin capturing paired Intent-vs-Outcome logs and OpenTelemetry spans."""
+    """Global ADK plugin capturing paired Intent-vs-Outcome logs and linked OpenTelemetry spans."""
 
     def __init__(self) -> None:
         super().__init__(name="ecohome_observability_plugin")
-        self._tool_starts: dict[str, tuple[float, Span, str]] = {}
-        self._agent_starts: dict[str, tuple[float, Span]] = {}
+        self._tool_starts: dict[str, tuple[float, Span, str, Any]] = {}
+        self._agent_starts: dict[str, tuple[float, Span, Any]] = {}
+
+    @staticmethod
+    def _safe_detach(token: Any) -> None:
+        """Detach an OpenTelemetry context token safely across async boundaries."""
+        if token is None:
+            return
+        with contextlib.suppress(ValueError):
+            otel_context.detach(token)
 
     @staticmethod
     def _tool_key(tool: BaseTool, tool_context: ToolContext) -> str:
@@ -53,7 +64,7 @@ class ObservabilityPlugin(BasePlugin):
         agent: BaseAgent,
         callback_context: CallbackContext,
     ) -> types.Content | None:
-        """Record agent execution intent and open an OpenTelemetry span."""
+        """Record agent execution intent and open a context-linked OpenTelemetry span."""
         key = self._agent_key(agent, callback_context)
         span = tracer.start_span(
             f"agent.{agent.name}",
@@ -63,7 +74,8 @@ class ObservabilityPlugin(BasePlugin):
                 "ecohome.invocation_id": str(getattr(callback_context, "invocation_id", "")),
             },
         )
-        self._agent_starts[key] = (time.perf_counter(), span)
+        token = otel_context.attach(trace.set_span_in_context(span))
+        self._agent_starts[key] = (time.perf_counter(), span, token)
 
         logger.info(
             "agent_turn_intent",
@@ -84,12 +96,11 @@ class ObservabilityPlugin(BasePlugin):
         key = self._agent_key(agent, callback_context)
         started = self._agent_starts.pop(key, None)
         duration_ms = 0.0
+        span: Span | None = None
+        token: Any = None
         if started is not None:
-            start_ts, span = started
+            start_ts, span, token = started
             duration_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
-            span.set_attribute("ecohome.duration_ms", duration_ms)
-            span.set_status(Status(StatusCode.OK))
-            span.end()
 
         logger.info(
             "agent_turn_outcome",
@@ -99,6 +110,12 @@ class ObservabilityPlugin(BasePlugin):
             intent_matched_outcome=True,
             duration_ms=duration_ms,
         )
+
+        if span is not None:
+            span.set_attribute("ecohome.duration_ms", duration_ms)
+            span.set_status(Status(StatusCode.OK))
+            span.end()
+        self._safe_detach(token)
         return None
 
     async def before_tool_callback(
@@ -108,7 +125,7 @@ class ObservabilityPlugin(BasePlugin):
         tool_args: dict[str, Any],
         tool_context: ToolContext,
     ) -> dict[str, Any] | None:
-        """Capture explicit agent *intent* before tool execution and open a linked OTel span."""
+        """Capture explicit agent *intent* before tool execution and open a child OTel span."""
         key = self._tool_key(tool, tool_context)
         intended_action = f"call_tool:{tool.name}"
         span = tracer.start_span(
@@ -120,7 +137,8 @@ class ObservabilityPlugin(BasePlugin):
                 "ecohome.intended_action": intended_action,
             },
         )
-        self._tool_starts[key] = (time.perf_counter(), span, intended_action)
+        token = otel_context.attach(trace.set_span_in_context(span))
+        self._tool_starts[key] = (time.perf_counter(), span, intended_action, token)
 
         logger.info(
             "tool_execution_intent",
@@ -145,6 +163,8 @@ class ObservabilityPlugin(BasePlugin):
         started = self._tool_starts.pop(key, None)
         duration_ms = 0.0
         intended_action = f"call_tool:{tool.name}"
+        span: Span | None = None
+        token: Any = None
 
         actual_status = (
             str(result.get("status", "success")) if isinstance(result, dict) else "success"
@@ -153,17 +173,8 @@ class ObservabilityPlugin(BasePlugin):
         intent_matched = actual_status in ("success", "deleted", "scheduled")
 
         if started is not None:
-            start_ts, span, intended_action = started
+            start_ts, span, intended_action, token = started
             duration_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
-            span.set_attribute("ecohome.actual_status", actual_status)
-            span.set_attribute("ecohome.intent_matched_outcome", intent_matched)
-            span.set_attribute("ecohome.duration_ms", duration_ms)
-            if error_code:
-                span.set_attribute("ecohome.error_code", str(error_code))
-                span.set_status(Status(StatusCode.ERROR, str(error_code)))
-            else:
-                span.set_status(Status(StatusCode.OK))
-            span.end()
 
         logger.info(
             "tool_execution_outcome",
@@ -176,6 +187,18 @@ class ObservabilityPlugin(BasePlugin):
             error_code=error_code,
             duration_ms=duration_ms,
         )
+
+        if span is not None:
+            span.set_attribute("ecohome.actual_status", actual_status)
+            span.set_attribute("ecohome.intent_matched_outcome", intent_matched)
+            span.set_attribute("ecohome.duration_ms", duration_ms)
+            if error_code:
+                span.set_attribute("ecohome.error_code", str(error_code))
+                span.set_status(Status(StatusCode.ERROR, str(error_code)))
+            else:
+                span.set_status(Status(StatusCode.OK))
+            span.end()
+        self._safe_detach(token)
         return None
 
     async def on_tool_error_callback(
@@ -191,13 +214,12 @@ class ObservabilityPlugin(BasePlugin):
         started = self._tool_starts.pop(key, None)
         duration_ms = 0.0
         intended_action = f"call_tool:{tool.name}"
+        span: Span | None = None
+        token: Any = None
 
         if started is not None:
-            start_ts, span, intended_action = started
+            start_ts, span, intended_action, token = started
             duration_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
-            span.record_exception(error)
-            span.set_status(Status(StatusCode.ERROR, str(error)))
-            span.end()
 
         logger.error(
             "tool_execution_outcome",
@@ -211,6 +233,12 @@ class ObservabilityPlugin(BasePlugin):
             error_message=str(error),
             duration_ms=duration_ms,
         )
+
+        if span is not None:
+            span.record_exception(error)
+            span.set_status(Status(StatusCode.ERROR, str(error)))
+            span.end()
+        self._safe_detach(token)
         return {
             "status": "error",
             "error_code": "UNEXPECTED_TOOL_EXCEPTION",

@@ -149,3 +149,85 @@ async def test_async_memory_consolidator_runs_nonblocking_and_redacts_pii(
     assert "[REDACTED_EMAIL]" in summary
     assert "[REDACTED_CPF]" in summary
     assert stored[0]["redactions_applied"] >= 3
+
+
+def test_vertex_ai_search_adapter_and_local_fallback() -> None:
+    """Verify SustainabilityKnowledgeStore invokes Vertex AI Search and falls back cleanly."""
+    from types import SimpleNamespace
+
+    class _FakeVertexSearchClient:
+        def __init__(self) -> None:
+            self.requests: list[dict] = []
+
+        def search(self, request: dict):
+            self.requests.append(request)
+            return [
+                SimpleNamespace(
+                    document=SimpleNamespace(
+                        id="doc_1",
+                        struct_data={"item_type": "cfl_fluorescent_bulb"},
+                    )
+                )
+            ]
+
+    fake_client = _FakeVertexSearchClient()
+    kb = SustainabilityKnowledgeStore(
+        project_id="synthetic-eco-proj",
+        vertex_search_datastore_id="ecohome-protocols-ds",
+        search_client=fake_client,
+    )
+    results = kb.search("mercury lamp broke in hallway", top_k=2)
+    assert results
+    assert results[0]["source"] == "vertex_ai_search"
+    assert results[0]["spec"].item_type == "cfl_fluorescent_bulb"
+    assert "dataStores/ecohome-protocols-ds" in fake_client.requests[0]["serving_config"]
+
+    class _FailingVertexSearchClient:
+        def search(self, request: dict):
+            raise RuntimeError("datastore unreachable")
+
+    kb_fallback = SustainabilityKnowledgeStore(
+        project_id="synthetic-eco-proj",
+        vertex_search_datastore_id="ecohome-protocols-ds",
+        search_client=_FailingVertexSearchClient(),
+    )
+    fallback_results = kb_fallback.search("my powerbank battery looks swollen and hot", top_k=2)
+    assert fallback_results
+    assert fallback_results[0]["source"] == "vertex_ai_search_fallback_local_vector"
+    assert fallback_results[0]["spec"].item_type == "lithium_ion_battery"
+
+
+@pytest.mark.asyncio
+async def test_background_memory_plugin_after_run_callback_uses_runtime_memory_service(
+    tmp_path: Path,
+) -> None:
+    """Verify BackgroundMemoryPlugin consolidates via ADK after_run_callback without blocking."""
+    from types import SimpleNamespace
+
+    from ecohome_agent.memory.async_memory import BackgroundMemoryPlugin
+
+    journal = ConsolidatedMemoryJournal(db_path=tmp_path / "plugin_mem.db")
+    consolidator = AsyncMemoryConsolidator(journal=journal)
+    plugin = BackgroundMemoryPlugin(consolidator=consolidator)
+    runtime_memory_service = InMemoryMemoryService()
+
+    session = Session(
+        id="sess_plugin_01",
+        app_name="ecohome_agent",
+        user_id="family_plugin",
+        events=[
+            Event(
+                author="quick_eco_guide_agent",
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Always tape lithium battery terminals.")],
+                ),
+            )
+        ],
+    )
+    inv_ctx = SimpleNamespace(session=session, memory_service=runtime_memory_service)
+    await plugin.after_run_callback(invocation_context=inv_ctx)  # type: ignore[arg-type]
+    await consolidator.flush()
+
+    assert consolidator.completed_count == 1
+    assert len(journal.list_memories("family_plugin")) == 1

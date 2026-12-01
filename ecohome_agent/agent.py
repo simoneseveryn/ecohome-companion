@@ -26,7 +26,11 @@ from google.adk.tools import FunctionTool
 
 from ecohome_agent.config.model_routing import ModelRouter, TaskComplexity
 from ecohome_agent.config.settings import EcoHomeSettings, get_settings
-from ecohome_agent.memory.async_memory import AsyncMemoryConsolidator, BackgroundMemoryPlugin
+from ecohome_agent.memory.async_memory import (
+    AsyncMemoryConsolidator,
+    BackgroundMemoryPlugin,
+    ConsolidatedMemoryJournal,
+)
 from ecohome_agent.memory.compaction import (
     build_adk_compaction_config,
     build_adk_context_cache_config,
@@ -190,6 +194,10 @@ def build_adk_app(
     cfg = settings or get_settings()
     coordinator, _ = build_agent_hierarchy(cfg)
 
+    active_consolidator = memory_consolidator or AsyncMemoryConsolidator(
+        journal=ConsolidatedMemoryJournal(db_path=cfg.inventory_db_path),
+    )
+
     plugins = [
         ObservabilityPlugin(),
         SafetyAndPolicyGuardrailPlugin(
@@ -201,7 +209,7 @@ def build_adk_app(
             throw_exception_if_retry_exceeded=False,
         ),
         BackgroundMemoryPlugin(
-            consolidator=memory_consolidator,
+            consolidator=active_consolidator,
             root_agent_name=coordinator.name,
         ),
     ]

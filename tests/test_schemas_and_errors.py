@@ -49,12 +49,29 @@ def test_all_tools_have_comprehensive_docstrings_and_descriptive_names() -> None
 
 
 def test_explicit_json_schemas_enforce_strict_validation() -> None:
-    """Verify Pydantic JSON schemas reject unknown fields, negative counts, and bad enums."""
+    """Verify Pydantic JSON schemas and ADK FunctionTool declarations expose strict constraints."""
+    from google.adk.tools import FunctionTool
+
     schemas = export_all_tool_json_schemas()
     assert "RegisterHouseholdItemInput" in schemas
+    assert "RegisterHouseholdItemResponse" in schemas
+    assert "RemoveHouseholdItemResponse" in schemas
     assert "CarbonFootprintReport" in schemas
     assert "ToolErrorResponse" in schemas
     assert schemas["RegisterHouseholdItemInput"]["additionalProperties"] is False
+
+    # Verify ADK tool declarations export Literal enum constraints directly to the LLM
+    reg_decl = FunctionTool(register_household_item_to_inventory)._get_declaration()
+    assert reg_decl is not None and reg_decl.parameters_json_schema is not None
+    reg_props = reg_decl.parameters_json_schema["properties"]
+    assert set(reg_props["category"]["enum"]) == {c.value for c in MaterialCategory}
+    assert "working" in reg_props["condition"]["enum"]
+
+    prof_decl = FunctionTool(set_household_accessibility_profile)._get_declaration()
+    assert prof_decl is not None and prof_decl.parameters_json_schema is not None
+    prof_props = prof_decl.parameters_json_schema["properties"]
+    assert set(prof_props["age_group"]["enum"]) == {"child", "adult", "senior"}
+    assert set(prof_props["language"]["enum"]) == {"pt-BR", "en"}
 
     with pytest.raises(ValidationError):
         RegisterHouseholdItemInput(

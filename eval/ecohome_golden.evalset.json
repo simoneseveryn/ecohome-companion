@@ -241,6 +241,66 @@
           "language": "en"
         }
       }
+    },
+    {
+      "eval_id": "case_06_adult_electronics_ewaste_and_swap",
+      "conversation": [
+        {
+          "invocation_id": "inv_electronics_01",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "I have 2 old smartphones sitting in a drawer and want to know how to wipe, reuse, or recycle them safely and how much CO2 keeping devices longer saves."
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "I registered your 2 smartphones and checked the e-waste protocol: back up and factory-reset your data before donating or delivering to a certified electronics recycling drop-off (never regular trash). Extending smartphone lifespan cuts ~24 kg CO2e/year!"
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "register_household_item_to_inventory",
+                "args": {
+                  "category": "electronics",
+                  "item_type": "smartphone",
+                  "quantity": 2,
+                  "condition": "end_of_life"
+                }
+              },
+              {
+                "name": "lookup_safe_disposal_and_reuse_protocol",
+                "args": {
+                  "item_query": "smartphone",
+                  "language": "en"
+                }
+              },
+              {
+                "name": "simulate_sustainable_swap_co2_savings",
+                "args": {
+                  "current_item_type": "smartphone",
+                  "quantity": 2,
+                  "horizon_years": 2
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "ecohome_agent",
+        "user_id": "eval_electronics_user",
+        "state": {
+          "household_id": "eval_electronics_home",
+          "language": "en"
+        }
+      }
     }
   ]
 }

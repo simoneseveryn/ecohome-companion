@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from google.adk.tools.tool_context import ToolContext
 from pydantic import ValidationError
@@ -19,15 +19,19 @@ from ecohome_agent.schemas.models import (
     ItemCondition,
     MaterialCategory,
     RegisterHouseholdItemInput,
+    RegisterHouseholdItemResponse,
+    RemoveHouseholdItemResponse,
     ToolErrorResponse,
 )
 
 
 def register_household_item_to_inventory(
-    category: str,
+    category: Literal["electronics", "batteries", "glass", "light_bulbs", "organic_waste"],
     item_type: str,
     quantity: float,
-    condition: str = "working",
+    condition: Literal[
+        "working", "consumable_active", "damaged", "broken", "end_of_life"
+    ] = "working",
     room_or_location: str = "general",
     unit: str = "",
     notes: str = "",
@@ -180,22 +184,23 @@ def register_household_item_to_inventory(
         tool_context.state["household_id"] = validated.household_id
         tool_context.state["last_registered_item_id"] = record.item_id
 
-    return {
-        "status": "success",
-        "item": record.model_dump(mode="json"),
-        "display_name_en": spec.display_name_en,
-        "display_name_pt": spec.display_name_pt,
-        "recommended_alternative": spec.recommended_alternative,
-        "safety_alert": (
+    return RegisterHouseholdItemResponse(
+        item=record,
+        display_name_en=spec.display_name_en,
+        display_name_pt=spec.display_name_pt,
+        recommended_alternative=spec.recommended_alternative,
+        safety_alert=(
             spec.child_safety_note
             if effective_hazard in (HazardLevel.HIGH, HazardLevel.CRITICAL)
             else None
         ),
-    }
+    ).model_dump(mode="json")
 
 
 def list_household_inventory_items(
-    category: str = "",
+    category: Literal[
+        "", "electronics", "batteries", "glass", "light_bulbs", "organic_waste"
+    ] = "",
     household_id: str = "default_home",
     tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
@@ -310,18 +315,18 @@ def remove_household_item_from_inventory(
 
     # Human-in-the-Loop confirmation gate before destructive mutation
     if tool_context is None:
-        return {
-            "status": "pending_confirmation",
-            "item_id": existing.item_id,
-            "item_type": existing.item_type,
-            "quantity": existing.quantity,
-            "reason": reason,
-            "message": (
+        return RemoveHouseholdItemResponse(
+            status="pending_confirmation",
+            item_id=existing.item_id,
+            item_type=existing.item_type,
+            quantity=existing.quantity,
+            reason=reason,
+            message=(
                 f"Human confirmation required before permanently removing "
                 f"{existing.quantity:g} {existing.unit} of '{existing.item_type}' "
                 f"(ID: {existing.item_id})."
             ),
-        }
+        ).model_dump(mode="json")
 
     confirmation = getattr(tool_context, "tool_confirmation", None)
     if confirmation is None:
@@ -339,26 +344,26 @@ def remove_household_item_from_inventory(
                 "reason": reason,
             },
         )
-        return {
-            "status": "pending_confirmation",
-            "item_id": existing.item_id,
-            "item_type": existing.item_type,
-            "message": "Paused for explicit human confirmation before deleting inventory item.",
-        }
+        return RemoveHouseholdItemResponse(
+            status="pending_confirmation",
+            item_id=existing.item_id,
+            item_type=existing.item_type,
+            message="Paused for explicit human confirmation before deleting inventory item.",
+        ).model_dump(mode="json")
 
     if not confirmation.confirmed:
-        return {
-            "status": "cancelled",
-            "item_id": existing.item_id,
-            "item_type": existing.item_type,
-            "message": "Deletion cancelled by user; item remains safely in your home inventory.",
-        }
+        return RemoveHouseholdItemResponse(
+            status="cancelled",
+            item_id=existing.item_id,
+            item_type=existing.item_type,
+            message="Deletion cancelled by user; item remains safely in your home inventory.",
+        ).model_dump(mode="json")
 
     store.delete_item(household_id=active_household, item_id=existing.item_id)
-    return {
-        "status": "deleted",
-        "item_id": existing.item_id,
-        "item_type": existing.item_type,
-        "reason": reason,
-        "message": f"Confirmed and removed '{existing.item_type}' ({existing.item_id}) from inventory.",
-    }
+    return RemoveHouseholdItemResponse(
+        status="deleted",
+        item_id=existing.item_id,
+        item_type=existing.item_type,
+        reason=reason,
+        message=f"Confirmed and removed '{existing.item_type}' ({existing.item_id}) from inventory.",
+    ).model_dump(mode="json")

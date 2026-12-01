@@ -15,6 +15,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dotenv import load_dotenv
 from google.adk.memory import InMemoryMemoryService, VertexAiMemoryBankService
 from google.adk.memory.base_memory_service import BaseMemoryService
 from google.adk.runners import Runner
@@ -51,6 +52,7 @@ class EcoHomeRuntime:
 
 def _bootstrap_secrets(settings: EcoHomeSettings) -> str:
     """Resolve runtime secrets via Secret Manager / env vars and return session DB URL."""
+    load_dotenv(override=False)
     provider = SecretProvider(
         project_id=settings.google_cloud_project,
         use_secret_manager=settings.use_secret_manager,

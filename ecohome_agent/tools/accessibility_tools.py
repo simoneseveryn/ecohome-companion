@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from google.adk.tools.tool_context import ToolContext
 
@@ -51,8 +51,8 @@ _AGE_GROUP_POLICIES: dict[AgeGroup, dict[str, Any]] = {
 
 
 def set_household_accessibility_profile(
-    age_group: str,
-    language: str = "pt-BR",
+    age_group: Literal["child", "adult", "senior"],
+    language: Literal["pt-BR", "en"] = "pt-BR",
     household_id: str = "default_home",
     tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
@@ -132,8 +132,8 @@ def set_household_accessibility_profile(
 
 
 def generate_age_adapted_eco_action_checklist(
-    age_group: str = "",
-    language: str = "",
+    age_group: Literal["", "child", "adult", "senior"] = "",
+    language: Literal["", "pt-BR", "en"] = "",
     household_id: str = "default_home",
     tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:

@@ -63,16 +63,19 @@ def test_adk_app_wires_compaction_resumability_and_plugins() -> None:
     assert "reflect_retry_tool_plugin" in plugin_names
     assert "background_memory_plugin" in plugin_names
 
+    mem_plugin = next(p for p in adk_app.plugins if p.name == "background_memory_plugin")
+    assert getattr(mem_plugin, "consolidator", None) is not None
+
 
 def test_golden_evalset_validates_against_adk_schema_and_passes_offline_suite() -> None:
     """Verify golden dataset conforms to ADK EvalSet schema and passes 100% of offline checks."""
     raw = json.loads(Path(GOLDEN_EVALSET_PATH).read_text(encoding="utf-8"))
     eval_set = EvalSet.model_validate(raw)
-    assert len(eval_set.eval_cases) == 5
+    assert len(eval_set.eval_cases) == 6
 
     summary = run_offline_regression_suite()
-    assert summary["total_cases"] == 5
-    assert summary["passed_cases"] == 5
+    assert summary["total_cases"] == 6
+    assert summary["passed_cases"] == 6
     assert summary["pass_rate"] == 1.0
 
 

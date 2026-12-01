@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from google.adk.tools.tool_context import ToolContext
 from pydantic import ValidationError
@@ -24,7 +24,7 @@ from ecohome_agent.schemas.models import (
 
 def lookup_safe_disposal_and_reuse_protocol(
     item_query: str,
-    language: str = "pt-BR",
+    language: Literal["pt-BR", "en"] = "pt-BR",
 ) -> dict[str, Any]:
     """Look up safe reuse, lifespan extension, and hazardous/recyclable disposal instructions.
 
@@ -91,10 +91,9 @@ def lookup_safe_disposal_and_reuse_protocol(
         dropoff_channel_type=spec.dropoff_channel_type,
         child_safety_note=spec.child_safety_note,
         senior_accessibility_note=spec.senior_accessibility_note,
+        retrieval_source=retrieval_source,
     )
-    payload = response.model_dump(mode="json")
-    payload["retrieval_source"] = retrieval_source
-    return payload
+    return response.model_dump(mode="json")
 
 
 def schedule_hazardous_waste_dropoff_plan(

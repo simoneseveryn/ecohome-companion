@@ -171,6 +171,32 @@ class HouseholdItemRecord(BaseModel):
     )
 
 
+class RegisterHouseholdItemResponse(BaseModel):
+    """Structured output returned after registering or updating a household item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["success"] = "success"
+    item: HouseholdItemRecord
+    display_name_en: str
+    display_name_pt: str
+    recommended_alternative: str
+    safety_alert: str | None = None
+
+
+class RemoveHouseholdItemResponse(BaseModel):
+    """Structured output for HITL-protected household inventory item removal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["pending_confirmation", "cancelled", "deleted"]
+    item_id: str
+    item_type: str
+    quantity: float | None = None
+    reason: str | None = None
+    message: str
+
+
 class InventoryListResponse(BaseModel):
     """Structured response listing all tracked items in a household."""
 
@@ -286,6 +312,10 @@ class DisposalProtocolResponse(BaseModel):
     )
     child_safety_note: str
     senior_accessibility_note: str
+    retrieval_source: str = Field(
+        default="exact_catalog_match",
+        description="Provenance of the retrieved protocol (exact_catalog_match, vertex_ai_search, or local_tfidf_vector_store).",
+    )
 
 
 class HazardousDropoffPlanInput(BaseModel):
@@ -372,7 +402,7 @@ class AgeAdaptedEcoActionPlan(BaseModel):
 
 
 class CarbonAuditStructuredOutput(BaseModel):
-    """Strict ADK output_schema for the Carbon Auditor specialist agent."""
+    """Structured pipeline contract schema for the Carbon Auditor stage output."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -384,7 +414,7 @@ class CarbonAuditStructuredOutput(BaseModel):
 
 
 class SafetyProtocolStructuredOutput(BaseModel):
-    """Strict ADK output_schema for the Disposal & Safety Specialist agent."""
+    """Structured pipeline contract schema for the Disposal & Safety Specialist stage output."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -396,9 +426,11 @@ class SafetyProtocolStructuredOutput(BaseModel):
 
 
 def export_all_tool_json_schemas() -> dict[str, dict[str, Any]]:
-    """Export JSON Schemas for all public tool input and output Pydantic models."""
+    """Export JSON Schemas for all public tool input/output and pipeline contract models."""
     models: list[type[BaseModel]] = [
         RegisterHouseholdItemInput,
+        RegisterHouseholdItemResponse,
+        RemoveHouseholdItemResponse,
         HouseholdItemRecord,
         InventoryListResponse,
         CarbonFootprintReport,
@@ -409,6 +441,8 @@ def export_all_tool_json_schemas() -> dict[str, dict[str, Any]]:
         HazardousDropoffPlanResponse,
         AccessibilityProfile,
         AgeAdaptedEcoActionPlan,
+        CarbonAuditStructuredOutput,
+        SafetyProtocolStructuredOutput,
         ToolErrorResponse,
     ]
     return {model.__name__: model.model_json_schema() for model in models}

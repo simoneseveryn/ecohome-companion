@@ -25,6 +25,7 @@ from ecohome_agent.data.sustainability_catalog import (
     CatalogItemSpec,
     find_catalog_item,
 )
+from ecohome_agent.observability.logging import get_logger
 from ecohome_agent.schemas.models import (
     AccessibilityProfile,
     AgeGroup,
@@ -36,6 +37,7 @@ from ecohome_agent.schemas.models import (
 )
 
 _TOKEN_RE = re.compile(r"[a-zA-ZÀ-ÿ0-9_]+")
+logger = get_logger("ecohome.inventory_store")
 
 
 class HouseholdInventoryStore:
@@ -318,11 +320,13 @@ class HouseholdInventoryStore:
 
 
 class SustainabilityKnowledgeStore:
-    """Semantic vector retriever over sustainability protocols with Vertex AI Search adapter.
+    """Semantic vector retriever over sustainability protocols with Vertex AI Search integration.
 
-    Locally builds a normalized TF-IDF vector index over the bilingual sustainability
-    catalog for deterministic, zero-network retrieval. When `vertex_search_datastore_id`
-    is configured in GCP, delegates retrieval to Vertex AI Search seamlessly.
+    Locally builds a normalized TF-IDF cosine vector index over the bilingual sustainability
+    catalog for deterministic, zero-network retrieval. When `vertex_search_datastore_id` and
+    `project_id` are configured in GCP, queries Google Cloud Vertex AI Search
+    (`discoveryengine_v1.SearchServiceClient`) first and falls back gracefully to the local
+    vector index if the cloud datastore is unreachable.
     """
 
     def __init__(
@@ -330,12 +334,78 @@ class SustainabilityKnowledgeStore:
         *,
         project_id: str | None = None,
         vertex_search_datastore_id: str | None = None,
+        search_client: Any | None = None,
     ) -> None:
         self.project_id = project_id
         self.vertex_search_datastore_id = vertex_search_datastore_id
+        self._search_client = search_client
         self._docs: dict[str, tuple[CatalogItemSpec, Counter[str]]] = {}
         self._idf: dict[str, float] = {}
         self._build_local_vector_index()
+
+    def _get_vertex_search_client(self) -> Any:
+        if self._search_client is not None:
+            return self._search_client
+        from google.cloud import discoveryengine_v1  # type: ignore[import-untyped]
+
+        self._search_client = discoveryengine_v1.SearchServiceClient()
+        return self._search_client
+
+    def _vertex_serving_config(self) -> str:
+        datastore = (self.vertex_search_datastore_id or "").strip()
+        if datastore.startswith("projects/"):
+            if "/servingConfigs/" in datastore:
+                return datastore
+            return f"{datastore}/servingConfigs/default_search"
+        return (
+            f"projects/{self.project_id}/locations/global/collections/default_collection"
+            f"/dataStores/{datastore}/servingConfigs/default_search"
+        )
+
+    def _search_vertex_ai(self, query: str, top_k: int) -> list[dict[str, Any]]:
+        """Query Google Cloud Vertex AI Search and resolve matched catalog protocols."""
+        if not (self.vertex_search_datastore_id and (self.project_id or self.vertex_search_datastore_id.startswith("projects/"))):
+            return []
+        try:
+            client = self._get_vertex_search_client()
+            response = client.search(
+                request={
+                    "serving_config": self._vertex_serving_config(),
+                    "query": query,
+                    "page_size": top_k,
+                }
+            )
+            results: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for rank, item in enumerate(response, start=1):
+                doc = getattr(item, "document", None)
+                struct_data = getattr(doc, "struct_data", None) or {}
+                candidate_keys = [
+                    str(struct_data.get("item_type", "")),
+                    str(getattr(doc, "id", "")),
+                    str(struct_data.get("title", "")),
+                ]
+                matched_spec: CatalogItemSpec | None = None
+                for key in candidate_keys:
+                    if key:
+                        matched_spec = find_catalog_item(key)
+                        if matched_spec is not None:
+                            break
+                if matched_spec is not None and matched_spec.item_type not in seen:
+                    seen.add(matched_spec.item_type)
+                    results.append(
+                        {
+                            "spec": matched_spec,
+                            "score": round(max(1.0 - (rank - 1) * 0.1, 0.1), 4),
+                            "source": "vertex_ai_search",
+                        }
+                    )
+                if len(results) >= top_k:
+                    break
+            return results
+        except Exception as exc:
+            logger.warning("vertex_ai_search_unavailable_fallback_local", error=str(exc))
+            return []
 
     @staticmethod
     def _tokenize(text: str) -> list[str]:
@@ -386,6 +456,10 @@ class SustainabilityKnowledgeStore:
         direct = find_catalog_item(query)
         if direct is not None:
             return [{"spec": direct, "score": 1.0, "source": "exact_catalog_match"}]
+
+        vertex_matches = self._search_vertex_ai(query, top_k=top_k)
+        if vertex_matches:
+            return vertex_matches
 
         q_vec = self._tfidf_vector(Counter(self._tokenize(query)))
         scored: list[tuple[float, CatalogItemSpec]] = []

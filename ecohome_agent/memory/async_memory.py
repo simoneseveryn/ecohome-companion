@@ -15,12 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from google.adk.agents.base_agent import BaseAgent
-from google.adk.agents.callback_context import CallbackContext
+from google.adk.agents.invocation_context import InvocationContext
 from google.adk.memory.base_memory_service import BaseMemoryService
 from google.adk.plugins.base_plugin import BasePlugin
 from google.adk.sessions import Session
-from google.genai import types
 
 from ecohome_agent.observability.logging import get_logger
 from ecohome_agent.observability.tracing import get_tracer
@@ -35,16 +33,18 @@ class ConsolidatedMemoryJournal:
 
     def __init__(self, db_path: str | Path = "./data/ecohome_inventory.db") -> None:
         self.db_path = Path(db_path)
-        if str(db_path) != ":memory:":
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self._initialized = False
 
     def _connect(self) -> sqlite3.Connection:
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _init_schema(self) -> None:
+    def _ensure_initialized(self) -> None:
+        if self._initialized:
+            return
         with self._connect() as conn:
             conn.execute(
                 """
@@ -58,6 +58,7 @@ class ConsolidatedMemoryJournal:
                 );
                 """
             )
+        self._initialized = True
 
     def write_memory(
         self,
@@ -67,6 +68,7 @@ class ConsolidatedMemoryJournal:
         summary: str,
         redactions_applied: int,
     ) -> str:
+        self._ensure_initialized()
         memory_id = f"mem_{uuid.uuid4().hex[:8]}"
         now = datetime.now(UTC).isoformat()
         with self._connect() as conn:
@@ -81,6 +83,7 @@ class ConsolidatedMemoryJournal:
         return memory_id
 
     def list_memories(self, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        self._ensure_initialized()
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -135,7 +138,11 @@ class AsyncMemoryConsolidator:
         summary = " | ".join(snippets[-6:]) if snippets else "Session turn consolidated."
         return cloned, summary, total_redactions
 
-    async def _consolidate_worker(self, session: Session) -> str:
+    async def _consolidate_worker(
+        self,
+        session: Session,
+        memory_service: BaseMemoryService | None = None,
+    ) -> str:
         """Async worker executing PII redaction, ADK memory ingestion, and journal write."""
         with tracer.start_as_current_span("memory.async_consolidate") as span:
             span.set_attribute("ecohome.session_id", session.id)
@@ -144,8 +151,9 @@ class AsyncMemoryConsolidator:
             sanitized_session, summary, redactions = self._sanitize_session_for_memory(session)
             span.set_attribute("ecohome.pii_redactions", redactions)
 
-            if self._memory_service is not None:
-                await self._memory_service.add_session_to_memory(sanitized_session)
+            active_memory_service = memory_service or self._memory_service
+            if active_memory_service is not None:
+                await active_memory_service.add_session_to_memory(sanitized_session)
 
             memory_id = await asyncio.to_thread(
                 self._journal.write_memory,
@@ -164,10 +172,15 @@ class AsyncMemoryConsolidator:
             )
             return memory_id
 
-    def schedule_session_consolidation(self, session: Session) -> asyncio.Task[str]:
+    def schedule_session_consolidation(
+        self,
+        session: Session,
+        *,
+        memory_service: BaseMemoryService | None = None,
+    ) -> asyncio.Task[str]:
         """Fire-and-forget background consolidation without blocking UI response delivery."""
         task: asyncio.Task[str] = asyncio.create_task(
-            self._consolidate_worker(session),
+            self._consolidate_worker(session, memory_service=memory_service),
             name=f"memory-consolidate-{session.id}",
         )
         self._pending_tasks.add(task)
@@ -198,7 +211,7 @@ class AsyncMemoryConsolidator:
 
 
 class BackgroundMemoryPlugin(BasePlugin):
-    """ADK Plugin scheduling non-blocking memory consolidation after root agent turns."""
+    """ADK Plugin scheduling non-blocking memory consolidation after every invocation turn."""
 
     def __init__(
         self,
@@ -206,21 +219,20 @@ class BackgroundMemoryPlugin(BasePlugin):
         root_agent_name: str = "eco_home_coordinator",
     ) -> None:
         super().__init__(name="background_memory_plugin")
-        self.consolidator = consolidator
+        self.consolidator = consolidator or AsyncMemoryConsolidator()
         self.root_agent_name = root_agent_name
 
-    async def after_agent_callback(
+    async def after_run_callback(
         self,
         *,
-        agent: BaseAgent,
-        callback_context: CallbackContext,
-    ) -> types.Content | None:
-        """Trigger non-blocking background memory consolidation after root agent completion."""
-        if self.consolidator is None or agent.name != self.root_agent_name:
-            return None
-
-        inv_ctx = getattr(callback_context, "_invocation_context", None)
-        session = getattr(inv_ctx, "session", None) if inv_ctx is not None else None
-        if session is not None:
-            self.consolidator.schedule_session_consolidation(session)
-        return None
+        invocation_context: InvocationContext,
+    ) -> None:
+        """Trigger non-blocking background memory consolidation after any invocation finishes."""
+        session = getattr(invocation_context, "session", None)
+        if session is None:
+            return
+        runtime_memory_service = getattr(invocation_context, "memory_service", None)
+        self.consolidator.schedule_session_consolidation(
+            session,
+            memory_service=runtime_memory_service,
+        )

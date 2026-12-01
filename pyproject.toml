@@ -30,6 +30,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gcp = [
+    "google-cloud-discoveryengine>=0.13.0",
     "google-cloud-secret-manager>=2.20.0",
     "google-cloud-dlp>=3.18.0",
     "google-cloud-modelarmor>=0.1.0",
